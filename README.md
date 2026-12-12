@@ -1,126 +1,97 @@
-# Лабораторный проект
+# Лабораторная работа №2 — кластер ClickHouse и поток Kafka
 
-[![labs](https://github.com/ElinkaD/ClickHouse_maga_sem_2/actions/workflows/energosbyt.energosbyt.lab.yml/badge.svg)](https://github.com/ElinkaD/ClickHouse_maga_sem_2/actions/workflows/energosbyt.energosbyt.lab.yml)
+Реализация [задания](https://github.com/sitnikovik/abds/tree/master/lab/02) для «ЭнергоСбыта». Конфигурация Keeper, макросов и `Distributed` следует [практике 4](https://github.com/sitnikovik/abds/tree/master/prac/04), приём через движок Kafka и материализованные представления — [практике 5](https://github.com/sitnikovik/abds/tree/master/prac/05).
 
-Backend-сервис вымышленной ЖКХ-компании для практики по курсу «Архитектура систем обработки больших данных».
+## Запуск
 
-## С чего начать
-
-1. **‼️ Настройте репозиторий** — проведите обязательную настройку контрибьюторов и защиты ветки (см. ниже)
-2. **[Лабораторные работы](https://github.com/sitnikovik/abds/tree/master/lab)** — технические задания для каждой лабораторной работы
-3. **[CONTRIBUTING.md](CONTRIBUTING.md)** — требования к структуре проекта, процесс разработки и проверки
-4. **[Документация курса](https://github.com/sitnikovik/abds)** — методические материалы и дополнительные ресурсы
-
-## Лабораторная №1: SCD в ClickHouse
-
-Ориентир: [задание по SCD в ClickHouse](https://github.com/sitnikovik/abds/blob/master/lab/01/README.md). Проект содержит ClickHouse, схему из семи таблиц, генератор и загрузчик CSV, а также Python HTTP-сервис.
-
-### Запуск
+Нужны Docker Compose, Python 3.12+ и `make`. Из этой папки:
 
 ```sh
 make run
 make setup
-make services
+make streamer-start
 ```
 
-`make run` запускает один контейнер ClickHouse и Python HTTP-сервис. `docker-compose.yml` подключает описание сервисов из `compose.services.yml` с параметрами из `.env.local`, поэтому команды `docker compose logs` и `docker compose down -v` также работают без флага `--env-file`. При первом запуске с пустой папкой `volume/` контейнер создаёт базу `energosbyt` и выполняет все файлы `sql/ddl/*.sql`. `make setup` повторно создаёт недостающие таблицы, генерирует CSV и загружает их. Данные ClickHouse сохраняются в локальной папке `volume/`.
+`make run` поднимает 3 Keeper, 6 ClickHouse, Kafka, Kafka UI, kafka-exporter, Prometheus, Grafana и HTTP-сервис. `make setup` создаёт 6 топиков, базу и локальные таблицы на кластере, `Distributed`-обёртки, генерирует CSV, загружает их и включает Kafka-читателей на `ch1`, `ch3`, `ch5`. `make streamer-start` запускает продюсер в фоне. `make streamer-stop` останавливает поток; `make teardown` удаляет базу на всех узлах; `make stop` останавливает контейнеры. Повторный `make load` очищает и загружает заново только статические таблицы. Повторный запуск стримера повторно отправляет поток; для полного чистого прогона используйте `make teardown && make setup`.
 
-Команды по отдельности:
+Локальные адреса: API `http://localhost:8080`, Kafka UI `http://localhost:8081`, Prometheus `http://localhost:9090`, Grafana `http://localhost:3000` (`admin`/`admin`). Настройки подключения находятся в `.env.local` и предназначены только для локальной лабораторной среды.
+
+## Данные и движки
+
+`make gen` создаёт CSV в `data/`: 1 000 объектов, 1 000 пользователей, 1 051 счётчик, 2 версии тарифа, привязки и 36 000 счетов. Период: 2023-11-01 … 2026-10-31. Показания и платежи в CSV не создаются: `app.streamer` публикует дневные показания и платежи в `gauges_shard1..3` и `payments_shard1..3` в `JSONEachRow`. Показания и платежи перемежаются по мере ускоренного воспроизведения периода. Kafka producer библиотеки `confluent-kafka` использует буфер и отправку батчами.
+
+Локальные таблицы `dim_realty`, `dim_gauges`, `fact_invoice`, `fact_payments` используют `ReplicatedMergeTree`; `dim_tariffs`, `dim_users`, `fact_meter_readings` — `ReplicatedReplacingMergeTree`; `fact_gauge_bindings` — `ReplicatedVersionedCollapsingMergeTree`. Путь репликации — `/clickhouse/tables/{shard}/<table>`, имя реплики — `{replica}`. Для каждой локальной таблицы есть одноимённая `_dist`-обёртка. Факты шардируются по `(realty_id - 1) % 3`, объекты — по `(id - 1) % 3`, поэтому данные объекта лежат на том же шарде. Остальные измерения распределяются по `id`: все версии одной сущности попадают на один шард. Каждый шард содержит 2 реплики, `internal_replication=true`.
+
+Для `fact_meter_readings` партиция — месяц `reading_date`, ключ сортировки `(realty_id, reading_date)`: это позволяет `FINAL` выбрать позднюю корректировку за день. Для `fact_payments` партиция — месяц срока счёта, ключ `(realty_id, invoice_deadline, created_at)`; для счетов ключ `(realty_id, created_at)`. Привязки сортируются по `(realty_id, gauge_id)`, чтобы пара строк `sign=+1/-1` с одинаковой версией схлопывалась. Таблицы измерений сортируются по `id`, тарифы — по `(id, valid_from)` для хранения SCD 2.
+
+Каждый из 3 первых узлов шарда имеет две Kafka-таблицы и два материализованных представления. Представления пишут в локальные реплицируемые факты, вторые реплики получают записи через Keeper. Группы читателей различны: `clickhouse_gauges_shard1..3` и `clickhouse_payments_shard1..3`. Из Kafka-таблиц вручную `SELECT` не выполняется, чтобы не сдвинуть offset.
+
+## API и дашборд
+
+`GET /ping` возвращает `200` с пустым телом. `GET /realty/{id}/readings?date_from=YYYY-MM-DD&date_to=YYYY-MM-DD` читает `fact_meter_readings_dist FINAL`, обе границы включены. `GET /realty/{id}/payments?limit=10&offset=0` читает `fact_payments_dist`, сортирует по `created_at DESC` и возвращает `count` без пагинации. Оба запроса проверяют объект через `dim_realty_dist`. Вставок через API нет.
+
+Grafana автоматически получает Prometheus и ClickHouse datasource. Дашборд содержит состояние 6 узлов ClickHouse и 3 Keeper, lag 6 consumer groups, потребление по месяцам, распределение показаний по шардам, собираемость и топ объектов за последний месяц.
+
+## Ручная проверка сценариев
+
+Команды ниже запускаются после полного `make setup` и `make streamer-start`. Они задают способ проверки; фактические результаты зависят от выполненного прогона.
 
 ```sh
-make schema
-make gen
-make load
-make teardown
-make test
-make stop
+# Топология: 3 шарда, у каждого 2 реплики.
+docker compose exec energosbyt_ch1 clickhouse-client --query "SELECT shard_num, count() FROM system.clusters WHERE cluster='energosbyt' GROUP BY shard_num ORDER BY shard_num"
+
+# Показания на первых репликах всех трёх шардов.
+docker compose exec energosbyt_ch1 clickhouse-client --query "SELECT hostName(), count() FROM cluster('energosbyt', energosbyt.fact_meter_readings) GROUP BY hostName() ORDER BY hostName()"
+
+# Репликация внутри каждого шарда: ch1=ch2, ch3=ch4, ch5=ch6 после выравнивания очереди.
+docker compose exec energosbyt_ch1 clickhouse-client --query "SELECT hostName(), count() FROM clusterAllReplicas('energosbyt', energosbyt.fact_meter_readings) GROUP BY hostName() ORDER BY hostName()"
+
+# Шесть Kafka-таблиц существуют только на ch1, ch3, ch5.
+docker compose exec energosbyt_ch1 clickhouse-client --query "SELECT hostName(), name, engine_full FROM clusterAllReplicas('energosbyt', system.tables) WHERE database='energosbyt' AND engine='Kafka' ORDER BY hostName(), name"
+
+# Платежей больше нуля, но меньше начислений; есть счета с несколькими платежами.
+docker compose exec energosbyt_ch1 clickhouse-client --query "SELECT (SELECT sum(price) FROM energosbyt.fact_payments_dist) AS paid, (SELECT sum(price) FROM energosbyt.fact_invoice_dist) AS charged"
+docker compose exec energosbyt_ch1 clickhouse-client --query "SELECT realty_id, invoice_deadline, count() AS n FROM energosbyt.fact_payments_dist GROUP BY realty_id, invoice_deadline HAVING n > 1 LIMIT 5"
 ```
 
-`make gen` создаёт семь файлов `data/<table>.csv` без заголовка. Порядок полей совпадает с DDL. Генератор использует фиксированный seed, поэтому при повторном запуске данные получаются одинаковыми. `data/` и `volume/` не коммитятся. `make load` проверяет наличие всех CSV, очищает таблицы и затем загружает файлы потоково через HTTP-интерфейс ClickHouse. Повторный вызов `make load` не накапливает дубли. При ошибке в середине загрузки вызовите `make load` ещё раз: он снова начнёт с пустых таблиц. `make teardown` удаляет таблицы и данные, оставляя пустую базу; после него `make setup` создаст всё заново.
+Для точечной проверки отправьте в `gauges_shard1` JSON-сообщение с `realty_id=1`, действительными `user_id`, `tariff_id`, `gauge_id` и датой периода. Затем запросите локальную `fact_meter_readings` на `ch1` и `ch2`: строка должна появиться на обеих репликах и отсутствовать на шардах 2–3. Отправьте то же показание с более поздним `created_at` и изменённым `day_kw`; `SELECT ... FINAL` и API должны вернуть последнюю версию. Для проверки отказа остановите `energosbyt_ch2`, убедитесь, что строки продолжают поступать на `ch1`, запустите `ch2` и дождитесь равенства счётчиков. После `make streamer-stop` проверьте lag через `kafka-consumer-groups --bootstrap-server localhost:9092 --describe --group clickhouse_gauges_shard1` в контейнере `energosbyt_kafka`.
 
-Ожидаемые объёмы после `make gen`:
+Локальные проверки кода: `make test` и `docker compose --env-file .env.local config --quiet`.
 
-| Таблица | Строк |
-| --- | ---: |
-| `dim_realty` | 1 000 |
-| `dim_gauges` | 1 051, включая резервный счётчик `id = 2` |
-| `dim_tariffs` | 2 |
-| `dim_users` | 1 000 |
-| `fact_gauge_bindings` | 1 100, включая 50 аннулирований |
-| `fact_meter_readings` | около 1,13 млн строк CSV; после `FINAL` — 1 096 000 датированных показаний |
-| `fact_invoice` | 36 000 |
+## Результаты сквозной проверки — 12.12.2026
 
-Проверка доступности приложения:
+На запущенном локальном кластере выполнены проверки из задания:
 
-```sh
-curl http://localhost:8080/ping
+| Проверка | Наблюдение |
+| --- | --- |
+| Топология | 3 шарда × 2 реплики; все 8 локальных таблиц `Replicated*`, все 8 `_dist` — `Distributed` |
+| Генерация и поток | 1 000 объектов, 36 000 счетов; продюсер отправил 1 129 120 сообщений с показаниями за 15 с; 36 000 платежных сообщений распределены по 3 топикам |
+| Размещение и репликация | после контрольных сообщений `ch1=ch2: 366 068`, `ch3=ch4: 364 968`, `ch5=ch6: 364 968` сырых строк показаний; очереди репликации фактов пусты |
+| Consumer lag | после `make streamer-stop` все 6 групп имеют `CURRENT-OFFSET = LOG-END-OFFSET`, `LAG=0` |
+| Платежи | оплачено `4 262 426 490` коп., начислено `4 735 939 790` коп.; есть счета с 2 платежами и без платежа |
+| Полнота периода | у объекта 1 — 1 096 дат от 2023-11-01 до 2026-10-31; запрос потребления возвращает все 36 месяцев |
+| API | `/ping` — 200; показания и платежи — 200; неверные параметры — 400, отсутствующий объект — 404 |
+| Мониторинг | Prometheus: 6 ClickHouse, 3 Keeper и Kafka exporter `up`; Grafana: оба datasource работают, дашборд загружен, запросы всех 4 панелей ClickHouse возвращают данные |
+
+Для контрольной проверки маршрутизации и корректировки использованы сообщения ниже. В PowerShell строку JSON можно передать в stdin `kafka-console-producer`:
+
+```powershell
+'{"realty_id":1,"user_id":1,"tariff_id":1,"gauge_id":1,"reading_date":"2026-10-31","day_kw":7147,"night_kw":3344,"created_at":"2026-10-31 20:00:00"}' | docker compose exec -T energosbyt_kafka kafka-console-producer --bootstrap-server localhost:9092 --topic gauges_shard1
+'{"realty_id":1,"user_id":1,"tariff_id":1,"gauge_id":1,"reading_date":"2026-10-31","day_kw":7148,"night_kw":3345,"created_at":"2026-10-31 21:00:00"}' | docker compose exec -T energosbyt_kafka kafka-console-producer --bootstrap-server localhost:9092 --topic gauges_shard1
+docker compose exec -T energosbyt_ch1 clickhouse-client --query "SELECT hostName(), count(), max(day_kw), max(created_at) FROM clusterAllReplicas('energosbyt', energosbyt.fact_meter_readings) FINAL WHERE realty_id=1 AND reading_date='2026-10-31' GROUP BY hostName() ORDER BY hostName()"
 ```
 
-### HTTP API
+Первое сообщение с `created_at=20:00` появилось только на `ch1/ch2`; остальные 4 узла его не получили. После второго сообщения `FINAL` на `ch1/ch2` вернуло по одной строке с `day_kw=7148`, `created_at=21:00`, а API вернул ту же версию.
 
-Реализация находится в `app/handlers.py`, маршрутизация — в `app/server.py`. Ответы и ошибки соответствуют [контракту ТЗ](https://github.com/sitnikovik/abds/blob/master/lab/01/README.md#http-сервис). Примеры запросов находятся в `api/energosbyt.postman_collection.json`. Все SQL-значения передаются через типизированные параметры ClickHouse вида `{id:UInt64}`.
+Проверка отказа второй реплики выполнена так:
 
-| Метод | Путь | Назначение |
-| --- | --- | --- |
-| `GET` | `/ping` | Проверка сервиса, пустой ответ `200` |
-| `GET`, `PATCH` | `/users/{id}` | Чтение и изменение собственника (SCD 1 и 3) |
-| `GET` | `/realty/{id}` | Объект недвижимости |
-| `POST`, `GET` | `/realty/{id}/readings` | Передача показания и чтение за период |
-| `GET` | `/realty/{id}/invoices` | Счета с пагинацией |
-| `GET` | `/tariffs?date=YYYY-MM-DD` | Версия тарифа на дату (SCD 2) |
-| `POST` | `/realty/{id}/gauges` | Отмена старой и новая установка счётчика |
+```powershell
+docker compose stop energosbyt_ch2
+'{"realty_id":1,"user_id":1,"tariff_id":1,"gauge_id":1,"reading_date":"2026-10-31","day_kw":7149,"night_kw":3346,"created_at":"2026-10-31 22:00:00"}' | docker compose exec -T energosbyt_kafka kafka-console-producer --bootstrap-server localhost:9092 --topic gauges_shard1
+docker compose exec -T energosbyt_ch1 clickhouse-client --query "SELECT day_kw, created_at FROM energosbyt.fact_meter_readings FINAL WHERE realty_id=1 AND reading_date='2026-10-31'"
+docker compose start energosbyt_ch2
+docker compose exec -T energosbyt_ch2 clickhouse-client --query "SELECT day_kw, created_at FROM energosbyt.fact_meter_readings FINAL WHERE realty_id=1 AND reading_date='2026-10-31'"
+docker compose exec -T energosbyt_kafka kafka-consumer-groups --bootstrap-server localhost:9092 --describe --all-groups
+```
 
-Проверки обработчиков без ClickHouse: `make test`. Для полной проверки нужны `make run`, `make setup` и работающий Docker.
-
-Для быстрой проверки используйте [Postman-коллекцию](api/energosbyt.postman_collection.json). В коллекции 23 запроса с проверками статусов и полей ответа. Порядок важен: сначала идут обычные запросы и изменения SCD, затем примеры ошибок. Коллекция изменяет данные объекта и собственника с `id = 1`; перед повторением с исходным состоянием выполните `make setup`.
-
-SQL-запросы для всех сценариев SCD и удаления ошибочной строки — в [docs/scd.md](docs/scd.md).
-
-### Выбор ключей и партиционирования
-
-| Таблица | Ключ сортировки | Причина |
-| --- | --- | --- |
-| `dim_realty`, `dim_gauges`, `dim_users` | `id` | Быстрый поиск объекта по идентификатору. Для `dim_users` все версии одного собственника имеют один ключ замены. |
-| `dim_tariffs` | `(id, valid_from)` | Разные интервалы одного тарифа сохраняются, а исправленная версия того же интервала заменяет прежнюю. |
-| `fact_gauge_bindings` | `(realty_id, gauge_id)` | Установка и аннулирование одного счётчика имеют одинаковый ключ; `version` и `sign` позволяют движку свернуть пару. |
-| `fact_meter_readings` | `(realty_id, reading_date)` | Корректировка показания за тот же день заменяет прежнее независимо от изменившихся `user_id`, `gauge_id` или `tariff_id`. |
-| `fact_invoice` | `(realty_id, created_at)` | Счета объекта читаются по времени выставления. |
-
-Показания разделены по месяцам `reading_date`: весь трёхлетний период содержит около 1,1 млн строк, и запросы за период читают только нужные месяцы. Дата показания у корректировок остаётся той же, поэтому все версии попадают в одну партицию. Небольшие измерения и счета не партиционируются, дробление их на множество мелких частей бесполезно.
-
-`ReplacingMergeTree` и `VersionedCollapsingMergeTree` применяют замену и свёртку во время фоновых слияний, поэтому в запросах к таблицам, которые используют этот движок, применяется `FINAL`. Для `dim_tariffs` новая версия периода должна иметь новый `valid_from`, а исправление уже существующей версии — тот же `valid_from` и более поздний `updated_at`.
-
-Для отмены установки счётчика нужно записать `sign = -1` с теми же `realty_id`, `gauge_id` и `version`, что и у установки `sign = 1`. Повторная установка после отмены получает `version + 1`. Исправление показания за день вставляется с теми же `realty_id` и `reading_date`, но более поздним `created_at`; прежняя строка остаётся до фонового слияния.
-
-## Настройка репозитория
-
-### Защита основной ветки
-
-После создания репозитория из шаблона **обязательно настройте правила защиты для ветки `main`**:
-
-1. Откройте **Settings** → **Branches** → **Add classic branch protection rule**
-2. В поле **Branch name pattern** укажите: `main`
-3. Включите следующие опции:
-   - **Require a pull request before merging**
-     - Require approvals: **1**: требует минимум одного одобрения перед слиянием
-   - ***Require status checks to pass before merging***
-     - Выберите *"autograder"*: проверит все лабораторные работы автоматически
-     - ***Require branches to be up to date before merging*** (рекомендуется):
-     требует, чтобы ветка PR была синхронизирована с последними изменениями из основной ветки перед слиянием
-   - ***Do not allow bypassing the above settings***: запрещает обход настроек защиты ветки
-4. Нажмите **Create** или **Save changes**
-
-> ⚠️ **Важно:** Без этих настроек автоматические проверки не будут блокировать PR с ошибками.
-
-### Добавление коллабораторов
-
-Чтобы преподаватели могли проводить код-ревью:
-
-1. Откройте **Settings** → **Collaborators**
-2. Нажмите **Add people**
-3. Добавьте всех кто есть в списке ревьюеров в файле [CODEOWNERS](CODEOWNERS)
-4. Выберите роль: **Write** (или выше), иначе ревьюер не сможет одобрить PR
-
-## Помощь
-
-Возникли вопросы? → [@sitnikovik](https://t.me/sitnikovik)
+При остановленной `ch2` первая реплика вернула `day_kw=7149`, `created_at=22:00`; после запуска `ch2` вернула ту же строку. Для повторного эксперимента задайте новое `created_at`, которое позже текущей версии: значения из примера уже вставлены.

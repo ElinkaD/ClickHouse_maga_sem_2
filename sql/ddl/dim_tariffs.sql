@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS energosbyt.dim_tariffs (
+CREATE TABLE IF NOT EXISTS energosbyt.dim_tariffs ON CLUSTER energosbyt (
     id UInt64,
     name String,
     price_day_kwph UInt32, -- Копейки за кВт·ч
@@ -7,5 +7,5 @@ CREATE TABLE IF NOT EXISTS energosbyt.dim_tariffs (
     valid_to DateTime, -- 2099-01-01 00:00:00 для открытой версии
     created_at DateTime,
     updated_at DateTime
-) ENGINE = ReplacingMergeTree(updated_at)
+) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/dim_tariffs', '{replica}', updated_at)
 ORDER BY (id, valid_from);

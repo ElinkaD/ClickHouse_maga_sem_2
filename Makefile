@@ -1,4 +1,4 @@
-.PHONY: run rund services schema gen load setup teardown test stop clean
+.PHONY: run rund services schema gen load setup teardown test stop clean topics consumers streamer-start streamer-stop
 .DEFAULT_GOAL = run
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
@@ -29,11 +29,25 @@ load:
 	$(PYTHON) -m app.admin load
 
 setup:
+	$(MAKE) topics
 	$(MAKE) schema
 	$(MAKE) gen
 	$(MAKE) load
+	$(MAKE) consumers
 
-teardown:
+topics:
+	$(PYTHON) -m app.admin topics
+
+consumers:
+	$(PYTHON) -m app.admin consumers
+
+streamer-start:
+	docker compose --env-file .env.local --profile manual up -d --build --no-deps energosbyt_streamer
+
+streamer-stop:
+	docker compose --env-file .env.local --profile manual stop energosbyt_streamer
+
+teardown: streamer-stop
 	$(PYTHON) -m app.admin teardown
 
 test:

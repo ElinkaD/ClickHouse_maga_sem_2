@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS energosbyt.fact_gauge_bindings_dist ON CLUSTER energosbyt AS energosbyt.fact_gauge_bindings ENGINE = Distributed(energosbyt, energosbyt, fact_gauge_bindings, (realty_id - 1) % 3);
