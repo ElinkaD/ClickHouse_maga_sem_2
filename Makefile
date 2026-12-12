@@ -6,7 +6,7 @@ else
 PYTHON ?= python3
 endif
 
-# Ensure non-root Kafka, Grafana and Prometheus can write to bind mounts on Linux.
+# Ensure non-root Keeper, Kafka, Grafana and Prometheus can write to bind mounts on Linux.
 prepare:
 	$(PYTHON) -m app.prepare
 
