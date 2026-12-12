@@ -1,4 +1,4 @@
-.PHONY: run rund services schema gen load setup teardown test stop clean topics consumers streamer-start streamer-stop
+.PHONY: prepare run rund services schema gen load setup teardown test stop clean topics consumers streamer-start streamer-stop
 .DEFAULT_GOAL = run
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
@@ -6,12 +6,16 @@ else
 PYTHON ?= python3
 endif
 
+# Ensure non-root Kafka, Grafana and Prometheus can write to bind mounts on Linux.
+prepare:
+	$(PYTHON) -m app.prepare
+
 # Runs all services in detached mode.
-run:
+run: prepare
 	docker compose --env-file .env.local up -d --build
 
 # Runs all services without detached mode (for debugging).
-rund:
+rund: prepare
 	docker compose --env-file .env.local up --build
 
 # Shows all service statuses.

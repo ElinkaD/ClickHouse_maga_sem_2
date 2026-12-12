@@ -12,7 +12,7 @@ make setup
 make streamer-start
 ```
 
-`make run` поднимает 3 Keeper, 6 ClickHouse, Kafka, Kafka UI, kafka-exporter, Prometheus, Grafana и HTTP-сервис. `make setup` создаёт 6 топиков, базу и локальные таблицы на кластере, `Distributed`-обёртки, генерирует CSV, загружает их и включает Kafka-читателей на `ch1`, `ch3`, `ch5`. `make streamer-start` запускает продюсер в фоне. `make streamer-stop` останавливает поток; `make teardown` удаляет базу на всех узлах; `make stop` останавливает контейнеры. Повторный `make load` очищает и загружает заново только статические таблицы. Повторный запуск стримера повторно отправляет поток; для полного чистого прогона используйте `make teardown && make setup`.
+`make run` подготавливает каталоги `volume/` для сервисов с непривилегированными пользователями и поднимает 3 Keeper, 6 ClickHouse, Kafka, Kafka UI, kafka-exporter, Prometheus, Grafana и HTTP-сервис. `make setup` создаёт 6 топиков, базу и локальные таблицы на кластере, `Distributed`-обёртки, генерирует CSV, загружает их и включает Kafka-читателей на `ch1`, `ch3`, `ch5`. `make streamer-start` запускает продюсер в фоне. `make streamer-stop` останавливает поток; `make teardown` удаляет базу на всех узлах; `make stop` останавливает контейнеры. Повторный `make load` очищает и загружает заново только статические таблицы. Повторный запуск стримера повторно отправляет поток; для полного чистого прогона используйте `make teardown && make setup`.
 
 Локальные адреса: API `http://localhost:8080`, Kafka UI `http://localhost:8081`, Prometheus `http://localhost:9090`, Grafana `http://localhost:3000` (`admin`/`admin`). Настройки подключения находятся в `.env.local` и предназначены только для локальной лабораторной среды.
 
