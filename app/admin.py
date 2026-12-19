@@ -50,7 +50,8 @@ def schema(client: ClickHouse) -> None:
             print(f"Created {path.stem}")
 
 
-def kafka_consumers() -> None:
+def kafka_schema() -> None:
+    topics()
     templates = ("kafka_gauge_readings", "kafka_payments",
                  "mv_kafka_to_meter_readings", "mv_kafka_to_payments")
     for shard, port in ((1, 8123), (2, 8125), (3, 8127)):
@@ -89,14 +90,11 @@ def teardown(client: ClickHouse) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("schema", "topics", "consumers", "load", "teardown"))
+    parser.add_argument("command", choices=("schema", "kafka-schema", "load", "teardown"))
     command = parser.parse_args().command
-    if command == "topics":
-        topics()
-        return
     client = ClickHouse()
     wait_for_clickhouse(client)
-    {"schema": schema, "consumers": lambda _: kafka_consumers(),
+    {"schema": schema, "kafka-schema": lambda _: kafka_schema(),
      "load": load, "teardown": teardown}[command](client)
 
 

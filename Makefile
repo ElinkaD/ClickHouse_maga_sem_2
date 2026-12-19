@@ -1,4 +1,4 @@
-.PHONY: prepare run rund services schema gen load setup teardown test stop clean topics consumers streamer-start streamer-stop
+.PHONY: prepare run rund services schema gen load setup teardown test stop clean kafka-schema streamer-start streamer-stop
 .DEFAULT_GOAL = run
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
@@ -33,17 +33,13 @@ load:
 	$(PYTHON) -m app.admin load
 
 setup:
-	$(MAKE) topics
 	$(MAKE) schema
+	$(MAKE) kafka-schema
 	$(MAKE) gen
 	$(MAKE) load
-	$(MAKE) consumers
 
-topics:
-	$(PYTHON) -m app.admin topics
-
-consumers:
-	$(PYTHON) -m app.admin consumers
+kafka-schema:
+	$(PYTHON) -m app.admin kafka-schema
 
 streamer-start:
 	docker compose --env-file .env.local --profile manual up -d --build --no-deps energosbyt_streamer
