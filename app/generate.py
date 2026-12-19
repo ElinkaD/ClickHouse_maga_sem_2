@@ -1,4 +1,4 @@
-"""Generate deterministic, headerless CSV files for the seven lab tables."""
+"""Generate deterministic CSV dimensions, bindings, and invoices."""
 
 import calendar
 import csv
@@ -22,7 +22,6 @@ TABLES = (
     "dim_tariffs",
     "dim_users",
     "fact_gauge_bindings",
-    "fact_meter_readings",
     "fact_invoice",
 )
 
@@ -33,6 +32,9 @@ def next_month_tenth(day: date) -> date:
 
 def generate() -> dict[str, int]:
     DATA_DIR.mkdir(exist_ok=True)
+    # Remove files left by lab 1; these facts must now enter through Kafka.
+    for table in ("fact_meter_readings", "fact_payments"):
+        (DATA_DIR / f"{table}.csv").unlink(missing_ok=True)
     counts = {table: 0 for table in TABLES}
 
     with ExitStack() as stack:
@@ -114,20 +116,9 @@ def generate() -> dict[str, int]:
                     if replacement_id is not None and current >= REPLACEMENT_DATE
                     else initial_gauge_id
                 )
-                write(
-                    "fact_meter_readings", realty_id, realty_id, 1,
-                    gauge_id, current.isoformat(), day_kw, night_kw,
-                    f"{current} 12:00:00",
-                )
-
                 actual_day, actual_night = day_kw, night_kw
                 if rng.random() < 0.03:
                     actual_day += 1
-                    write(
-                        "fact_meter_readings", realty_id, realty_id, 1,
-                        gauge_id, current.isoformat(), actual_day, actual_night,
-                        f"{current} 13:00:00",
-                    )
 
                 last_day = calendar.monthrange(current.year, current.month)[1]
                 if current.day == last_day:

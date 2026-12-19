@@ -1,0 +1,1 @@
+<clickhouse><macros><cluster>energosbyt</cluster><shard>1</shard><replica>1</replica></macros></clickhouse>

@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS energosbyt.fact_meter_readings_dist ON CLUSTER energosbyt AS energosbyt.fact_meter_readings ENGINE = Distributed(energosbyt, energosbyt, fact_meter_readings, (realty_id - 1) % 3);

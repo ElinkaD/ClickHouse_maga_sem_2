@@ -10,9 +10,9 @@ from .config import setting
 
 
 class ClickHouse:
-    def __init__(self) -> None:
-        self.host = setting("CLICKHOUSE_HOST")
-        self.port = int(setting("CLICKHOUSE_HTTP_PORT"))
+    def __init__(self, host: str | None = None, port: int | None = None) -> None:
+        self.host = host or setting("CLICKHOUSE_HOST")
+        self.port = port or int(setting("CLICKHOUSE_HTTP_PORT"))
         self.database = setting("CLICKHOUSE_DATABASE")
         credentials = f'{setting("CLICKHOUSE_USER")}:{setting("CLICKHOUSE_PASSWORD")}'
         self.authorization = "Basic " + base64.b64encode(credentials.encode()).decode()
@@ -25,6 +25,8 @@ class ClickHouse:
             "database": database or self.database,
             "query": sql,
             "output_format_json_quote_64bit_integers": 0,
+            "insert_distributed_sync": 1,
+            "distributed_ddl_task_timeout": 120,
         }
         if params:
             query.update({f"param_{key}": value for key, value in params.items()})
