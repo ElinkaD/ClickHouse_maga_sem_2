@@ -1,7 +1,7 @@
-CREATE TABLE IF NOT EXISTS energosbyt.dim_gauges (
+CREATE TABLE IF NOT EXISTS energosbyt.dim_gauges ON CLUSTER energosbyt (
     id UInt64,
     name String,
     country String,
     created_at DateTime
-) ENGINE = MergeTree()
+) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/dim_gauges', '{replica}')
 ORDER BY id;

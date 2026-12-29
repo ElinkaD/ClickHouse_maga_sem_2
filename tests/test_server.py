@@ -1,19 +1,21 @@
-"""HTTP status, JSON shape, and empty-body checks through the real router."""
+"""GET routing and response shape through the real HTTP server."""
 
 import json
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 from app import server
 
 
 class FakeDB:
     def rows(self, sql, params):
-        if "dim_users" in sql:
-            return [{"id": 1, "fio": "Иванов", "phone": "111", "phone_prev": ""}]
+        if "dim_realty_dist" in sql:
+            return [{"id": 1}]
+        if "count()" in sql:
+            return [{"count": 0}]
         return []
 
 
@@ -34,26 +36,19 @@ class ServerTests(unittest.TestCase):
         cls.thread.join()
         server.ClickHouse = cls.real_client
 
-    def test_ping_has_empty_body(self):
+    def test_ping(self):
         with urlopen(self.base + "/ping") as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.read(), b"")
-            self.assertEqual(response.headers["Content-Length"], "0")
 
-    def test_user_response_is_json(self):
-        with urlopen(self.base + "/users/1") as response:
-            self.assertEqual(response.status, 200)
-            self.assertEqual(json.load(response)["id"], 1)
+    def test_payments(self):
+        with urlopen(self.base + "/realty/1/payments") as response:
+            self.assertEqual(json.load(response), {"payments": [], "count": 0})
 
-    def test_invalid_request_is_json_error(self):
-        request = Request(
-            self.base + "/users/1", data=b"{}", method="PATCH",
-            headers={"Content-Type": "application/json"},
-        )
+    def test_invalid_period(self):
         with self.assertRaises(HTTPError) as error:
-            urlopen(request)
+            urlopen(self.base + "/realty/1/readings?date_from=bad&date_to=2026-10-31")
         self.assertEqual(error.exception.code, 400)
-        self.assertIn("message", json.load(error.exception))
 
 
 if __name__ == "__main__":

@@ -14,12 +14,6 @@ class RequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self.dispatch("GET")
 
-    def do_POST(self) -> None:
-        self.dispatch("POST")
-
-    def do_PATCH(self) -> None:
-        self.dispatch("PATCH")
-
     def reply(self, status: int, value: dict | None = None) -> None:
         body = b"" if value is None else json.dumps(value, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -29,18 +23,6 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if body:
             self.wfile.write(body)
-
-    def read_json(self) -> dict:
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length < 1 or length > 1_000_000:
-                raise ValueError
-            value = json.loads(self.rfile.read(length))
-            if not isinstance(value, dict):
-                raise ValueError
-            return value
-        except (ValueError, json.JSONDecodeError):
-            raise ValueError("invalid JSON body") from None
 
     def dispatch(self, method: str) -> None:
         url = urlsplit(self.path)
@@ -52,36 +34,17 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         try:
             db = ClickHouse()
-            body = self.read_json() if method in ("POST", "PATCH") else None
-            user = re.fullmatch(r"/users/(\d+)", path)
-            realty = re.fullmatch(r"/realty/(\d+)", path)
             reading = re.fullmatch(r"/realty/(\d+)/readings", path)
-            invoice = re.fullmatch(r"/realty/(\d+)/invoices", path)
-            gauge = re.fullmatch(r"/realty/(\d+)/gauges", path)
-
-            if user and method == "GET":
-                result = handlers.get_user(db, int(user[1]))
-            elif user and method == "PATCH":
-                result = handlers.patch_user(db, int(user[1]), body)
-            elif realty and method == "GET":
-                result = handlers.get_realty(db, int(realty[1]))
-            elif reading and method == "POST":
-                result = handlers.post_reading(db, int(reading[1]), body)
-            elif reading and method == "GET":
+            payment = re.fullmatch(r"/realty/(\d+)/payments", path)
+            if reading and method == "GET":
                 result = handlers.get_readings(db, int(reading[1]), params)
-            elif invoice and method == "GET":
-                result = handlers.get_invoices(db, int(invoice[1]), params)
-            elif path == "/tariffs" and method == "GET":
-                result = handlers.get_tariff(db, params)
-            elif gauge and method == "POST":
-                result = handlers.post_gauge(db, int(gauge[1]), body)
+            elif payment and method == "GET":
+                result = handlers.get_payments(db, int(payment[1]), params)
             else:
                 result = (404, {"message": "Not found"})
             self.reply(*result)
         except ValueError as exc:
             self.reply(400, {"message": str(exc)})
-        except NotImplementedError:
-            self.reply(501, {"message": "Not implemented"})
         except (OSError, RuntimeError) as exc:
             self.log_error("Backend error: %s", exc)
             self.reply(500, {"message": "Internal server error"})

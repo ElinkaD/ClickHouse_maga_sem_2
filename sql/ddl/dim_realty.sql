@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS energosbyt.dim_realty (
+CREATE TABLE IF NOT EXISTS energosbyt.dim_realty ON CLUSTER energosbyt (
     id UInt64,
     address String,
     square UInt32, -- Площадь в м²
@@ -8,5 +8,5 @@ CREATE TABLE IF NOT EXISTS energosbyt.dim_realty (
     floor UInt8,
     porch UInt8,
     created_at DateTime
-) ENGINE = MergeTree()
+) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/dim_realty', '{replica}')
 ORDER BY id;

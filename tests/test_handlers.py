@@ -1,127 +1,81 @@
-"""Contract checks for handler decisions without a running ClickHouse server."""
+"""Contracts and shard routing without external services."""
 
 import unittest
+from datetime import date
+from unittest.mock import patch
 
-from app import handlers
+from app import handlers, streamer
 
 
 class FakeDB:
-    def __init__(self, callback):
-        self.callback = callback
-        self.executed = []
+    def __init__(self):
+        self.queries = []
 
     def rows(self, sql, params):
-        return self.callback(sql, params)
-
-    def execute(self, sql, params):
-        self.executed.append((sql, params))
+        self.queries.append((sql, params))
+        if "dim_realty_dist" in sql:
+            return [{"id": 1}]
+        if "count()" in sql:
+            return [{"count": 2}]
+        if "fact_meter_readings_dist" in sql:
+            return [{"reading_date": "2026-10-01", "day_kw": 1250}]
+        return [{"price": 100, "invoice_deadline": "2026-11-10",
+                 "created_at": "2026-11-05 12:00:00"}]
 
 
 class HandlerTests(unittest.TestCase):
-    def test_get_user_uses_current_version(self):
-        user = {"id": 1, "fio": "Иванов", "phone": "111", "phone_prev": ""}
+    def test_readings_use_distributed_final_and_inclusive_period(self):
+        db = FakeDB()
+        status, body = handlers.get_readings(
+            db, 1, {"date_from": ["2026-10-01"], "date_to": ["2026-10-31"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["count"], 1)
+        self.assertIn("fact_meter_readings_dist FINAL", db.queries[1][0])
+        self.assertIn("reading_date <=", db.queries[1][0])
+        self.assertEqual(handlers.get_readings(db, 1, {"date_from": ["bad"]})[0], 400)
 
-        def query(sql, params):
-            self.assertIn("dim_users FINAL", sql)
-            self.assertEqual(params, {"id": 1})
-            return [user]
+    def test_payments_count_and_pagination(self):
+        db = FakeDB()
+        status, body = handlers.get_payments(db, 1, {"limit": ["1"], "offset": ["1"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["count"], 2)
+        self.assertEqual(len(body["payments"]), 1)
+        self.assertIn("fact_payments_dist", db.queries[2][0])
+        self.assertEqual(handlers.get_payments(db, 1, {"limit": ["-1"]})[0], 400)
 
-        self.assertEqual(handlers.get_user(FakeDB(query), 1), (200, user))
-        self.assertEqual(handlers.get_user(FakeDB(lambda *_: []), 1), handlers.NOT_FOUND)
+    def test_shard_mapping_and_partial_payment(self):
+        self.assertEqual([streamer.shard_for(i) for i in (1, 2, 3, 4)], [1, 2, 3, 1])
+        invoice = {"realty_id": 10, "user_id": 10, "price": 101,
+                   "invoice_deadline": "2026-11-10"}
+        rows = streamer.payments_for(invoice)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sum(row["price"] for row in rows), 101)
 
-    def test_patch_user_keeps_phone_history_and_original_creation(self):
-        old = {
-            "id": 1, "fio": "Иванов", "phone": "111", "phone_prev": "000",
-            "created_at": "2023-10-01 00:00:00", "updated_at": "2026-01-01 00:00:00",
-        }
-        db = FakeDB(lambda *_: [old])
-        self.assertEqual(handlers.patch_user(db, 1, {"phone": "222"}), (204, None))
-        sql, values = db.executed[0]
-        self.assertIn("INSERT INTO energosbyt.dim_users", sql)
-        self.assertEqual(values["fio"], "Иванов")
-        self.assertEqual(values["phone_prev"], "111")
-        self.assertEqual(values["created_at"], old["created_at"])
-        self.assertGreater(values["updated_at"], old["updated_at"])
+    def test_stream_interleaves_all_shard_topics(self):
+        class FakeProducer:
+            def __init__(self):
+                self.topics = []
 
-    def test_patch_user_rejects_empty_body(self):
-        db = FakeDB(lambda *_: self.fail("should not query"))
-        self.assertEqual(handlers.patch_user(db, 1, {})[0], 400)
+            def produce(self, topic, **kwargs):
+                self.topics.append(topic)
 
-    def test_post_reading_creates_later_correction(self):
-        def query(sql, _):
-            if "fact_meter_readings" in sql:
-                return [{"created_at": "2026-10-01 12:00:00"}]
-            return [{"id": 1}]
+            def poll(self, _timeout):
+                pass
 
-        db = FakeDB(query)
-        body = {
-            "user_id": 1, "gauge_id": 1, "tariff_id": 1,
-            "reading_date": "2026-10-01", "day_kw": 123, "night_kw": 45,
-        }
-        self.assertEqual(handlers.post_reading(db, 1, body), (201, None))
-        self.assertGreater(db.executed[0][1]["created_at"], "2026-10-01 12:00:00")
-        self.assertEqual(handlers.post_reading(db, 1, {"reading_date": "bad"})[0], 400)
+            def flush(self, _timeout):
+                return 0
 
-    def test_reading_period_is_inclusive_and_count_matches(self):
-        reading = {"reading_date": "2026-10-01", "day_kw": 123}
-
-        def query(sql, params):
-            if "dim_realty" in sql:
-                return [{"id": 1}]
-            self.assertIn("fact_meter_readings FINAL", sql)
-            self.assertIn("reading_date <=", sql)
-            self.assertEqual(params["date_to"], "2026-10-31")
-            return [reading]
-
-        result = handlers.get_readings(
-            FakeDB(query), 1, {"date_from": ["2026-10-01"], "date_to": ["2026-10-31"]}
-        )
-        self.assertEqual(result, (200, {"readings": [reading], "count": 1}))
-
-    def test_invoices_return_total_count_not_page_size(self):
-        def query(sql, params):
-            if "dim_realty" in sql:
-                return [{"id": 1}]
-            if "count()" in sql:
-                return [{"count": 36}]
-            self.assertEqual(params["limit"], 2)
-            self.assertEqual(params["offset"], 5)
-            return [{"price": 100}]
-
-        result = handlers.get_invoices(FakeDB(query), 1, {"limit": ["2"], "offset": ["5"]})
-        self.assertEqual(result, (200, {"invoices": [{"price": 100}], "count": 36}))
-        self.assertEqual(handlers.get_invoices(FakeDB(query), 1, {"limit": ["-1"]})[0], 400)
-
-    def test_tariff_uses_request_date(self):
-        def query(sql, params):
-            self.assertIn("dim_tariffs FINAL", sql)
-            self.assertIn("< valid_to", sql)
-            self.assertEqual(params, {"day": "2025-11-01"})
-            return [{"id": 1, "price_day_kwph": 620}]
-
-        self.assertEqual(handlers.get_tariff(FakeDB(query), {"date": ["2025-11-01"]})[0], 200)
-        self.assertEqual(handlers.get_tariff(FakeDB(query), {"date": ["bad"]})[0], 400)
-
-    def test_gauge_replacement_copies_cancelled_state(self):
-        def query(sql, _):
-            if "fact_gauge_bindings" in sql:
-                return [{"gauge_id": 1, "created_at": "2023-11-01 00:00:00", "version": 1}]
-            return [{"id": 1}]
-
-        db = FakeDB(query)
-        self.assertEqual(handlers.post_gauge(db, 1, {"gauge_id": 2}), (201, None))
-        sql, values = db.executed[0]
-        self.assertIn("toInt8(-1)", sql)
-        self.assertEqual(values["old_gauge_id"], 1)
-        self.assertEqual(values["old_created_at"], "2023-11-01 00:00:00")
-        self.assertEqual(values["old_version"], 1)
-        self.assertEqual(values["new_gauge_id"], 2)
-        self.assertEqual(values["new_version"], 2)
-
-    def test_first_gauge_installation_starts_at_version_one(self):
-        db = FakeDB(lambda sql, _: [] if "fact_gauge_bindings" in sql else [{"id": 1}])
-        self.assertEqual(handlers.post_gauge(db, 1, {"gauge_id": 2}), (201, None))
-        self.assertIn("toUInt64(1)", db.executed[0][0])
+        producer = FakeProducer()
+        bills = [{"realty_id": i, "user_id": i, "price": 100,
+                  "invoice_deadline": "2026-11-10"} for i in (1, 2, 3)]
+        with (patch.object(streamer, "START", date(2026, 10, 1)),
+              patch.object(streamer, "END", date(2026, 10, 2)),
+              patch.object(streamer, "REALTY_COUNT", 3),
+              patch.object(streamer, "invoices", return_value=bills)):
+            streamer.stream(producer)
+        for shard in (1, 2, 3):
+            self.assertIn(f"gauges_shard{shard}", producer.topics)
+            self.assertIn(f"payments_shard{shard}", producer.topics)
 
 
 if __name__ == "__main__":
